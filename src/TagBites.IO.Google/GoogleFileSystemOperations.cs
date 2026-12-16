@@ -22,14 +22,18 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     public string Kind => "google";
     public string Name => _bucketName;
 
-    FileSystemOperationsFeatures IFileSystemFeatureSupport.Features => FileSystemOperationsFeatures.ConcurrentWriteOperations | FileSystemOperationsFeatures.HierarchicalDirectories;
+    FileSystemOperationsFeatures IFileSystemFeatureSupport.Features => FileSystemOperationsFeatures.ConcurrentWriteOperations | FileSystemOperationsFeatures.HierarchicalDirectories | FileSystemOperationsFeatures.RootedPaths;
 
 
     public async Task<IFileSystemStructureLinkInfo?> GetLinkInfoAsync(string fullName)
     {
+        var objectName = ToObjectName(fullName);
+        if (objectName.Length == 0)
+            return new DirectoryInfo(fullName);
+
         try
         {
-            return await GetLinkInfoCoreAsync(fullName);
+            return await GetLinkInfoCoreAsync(objectName);
         }
         catch (GoogleApiException e) when (e.HttpStatusCode == HttpStatusCode.NotFound)
         {
@@ -38,8 +42,8 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
 
             try
             {
-                var correctFullName = GetCorrectDirectoryFullName(fullName);
-                return await GetLinkInfoCoreAsync(correctFullName);
+                var directoryObjectName = ToDirectoryObjectName(fullName);
+                return await GetLinkInfoCoreAsync(directoryObjectName);
             }
             catch (GoogleApiException ex) when (ex.HttpStatusCode == HttpStatusCode.NotFound)
             {
@@ -47,37 +51,37 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
             }
         }
     }
-    private async Task<IFileSystemStructureLinkInfo?> GetLinkInfoCoreAsync(string fullName)
+    private async Task<IFileSystemStructureLinkInfo?> GetLinkInfoCoreAsync(string objectName)
     {
         var client = await PrepareClientAsync();
-        var info = await client.GetObjectAsync(_bucketName, fullName);
+        var info = await client.GetObjectAsync(_bucketName, objectName);
         return GetInfo(info);
     }
 
     public async Task ReadFileAsync(FileLink file, Stream stream)
     {
         var client = await PrepareClientAsync();
-        await client.DownloadObjectAsync(_bucketName, file.FullName, stream);
+        await client.DownloadObjectAsync(_bucketName, ToObjectName(file.FullName), stream);
     }
     public async Task<IFileLinkInfo> WriteFileAsync(FileLink file, Stream stream, bool overwrite)
     {
-        if (!overwrite && await ObjectExistsAsync(file.FullName))
+        if (!overwrite && await ObjectExistsAsync(ToObjectName(file.FullName)))
             throw new IOException($"Unable to create a new file. File already exists: {file.FullName}");
 
         var client = await PrepareClientAsync();
-        var result = await client.UploadObjectAsync(_bucketName, file.FullName, "application/octet-stream", stream);
+        var result = await client.UploadObjectAsync(_bucketName, ToObjectName(file.FullName), "application/octet-stream", stream);
 
         return GetFileInfo(result);
     }
     public async Task<IFileLinkInfo> MoveFileAsync(FileLink source, FileLink destination, bool overwrite)
     {
-        if (!overwrite && await ObjectExistsAsync(destination.FullName))
+        if (!overwrite && await ObjectExistsAsync(ToObjectName(destination.FullName)))
             throw new IOException($"Unable to move a new file. File already exists: {destination.FullName}");
 
         var client = await PrepareClientAsync();
 
-        var result = await client.CopyObjectAsync(_bucketName, source.FullName, _bucketName, destination.FullName);
-        await client.DeleteObjectAsync(_bucketName, source.FullName);
+        var result = await client.CopyObjectAsync(_bucketName, ToObjectName(source.FullName), _bucketName, ToObjectName(destination.FullName));
+        await client.DeleteObjectAsync(_bucketName, ToObjectName(source.FullName));
 
         return GetFileInfo(result);
     }
@@ -99,7 +103,7 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
         var client = await PrepareClientAsync();
         try
         {
-            await client.DeleteObjectAsync(_bucketName, file.FullName);
+            await client.DeleteObjectAsync(_bucketName, ToObjectName(file.FullName));
         }
         catch (GoogleApiException e)
         {
@@ -109,9 +113,11 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
 
     public async Task<IFileSystemStructureLinkInfo> CreateDirectoryAsync(DirectoryLink directory)
     {
-        var client = await PrepareClientAsync();
-        var directoryFullName = GetCorrectDirectoryFullName(directory.FullName);
+        var directoryFullName = ToDirectoryObjectName(directory.FullName);
+        if (directoryFullName.Length == 0)
+            return new DirectoryInfo(directory.FullName);
 
+        var client = await PrepareClientAsync();
         var result = await client.UploadObjectAsync(_bucketName, directoryFullName, ContentType, new MemoryStream([]));
 
         return GetDirectoryInfo(result);
@@ -119,8 +125,8 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     public async Task<IFileSystemStructureLinkInfo> MoveDirectoryAsync(DirectoryLink source, DirectoryLink destination)
     {
         var client = await PrepareClientAsync();
-        var sourceFullName = GetCorrectDirectoryFullName(source.FullName);
-        var destinationFullName = GetCorrectDirectoryFullName(destination.FullName);
+        var sourceFullName = ToDirectoryObjectName(source.FullName);
+        var destinationFullName = ToDirectoryObjectName(destination.FullName);
 
         GoogleObject? marker = null;
         await foreach (var item in ListObjectsAsync(sourceFullName))
@@ -157,7 +163,7 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     }
     public async Task DeleteDirectoryAsync(DirectoryLink directory, bool recursive)
     {
-        var directoryFullName = GetCorrectDirectoryFullName(directory.FullName);
+        var directoryFullName = ToDirectoryObjectName(directory.FullName);
         var client = await PrepareClientAsync();
 
         if (!recursive)
@@ -172,7 +178,9 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
             if (page.Any(x => x.Name != directoryFullName))
                 throw new IOException("Folder is not empty.");
 
-            await client.DeleteObjectAsync(_bucketName, directoryFullName);
+            if (page.Any())
+                await client.DeleteObjectAsync(_bucketName, directoryFullName);
+
             return;
         }
 
@@ -184,7 +192,7 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     {
         var client = await PrepareClientAsync();
 
-        var directoryFullName = GetCorrectDirectoryFullName(directory.FullName);
+        var directoryFullName = ToDirectoryObjectName(directory.FullName);
         options.RecursiveHandled = true;
 
         var isTruncated = true;
@@ -221,7 +229,7 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     public async Task<IFileSystemStructureLinkInfo> UpdateMetadataAsync(FileSystemStructureLink link, IFileSystemLinkMetadata metadata)
     {
         var client = await PrepareClientAsync();
-        var obj = await client.GetObjectAsync(_bucketName, link.FullName);
+        var obj = await client.GetObjectAsync(_bucketName, ToObjectName(link.FullName));
 
         return GetInfo(obj)!;
     }
@@ -239,7 +247,16 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     private static DirectoryInfo GetDirectoryInfo(GoogleObject metadata) => new(metadata);
     private static FileInfo GetFileInfo(GoogleObject metadata) => new(metadata);
 
-    private string GetCorrectDirectoryFullName(string directoryFullName) => directoryFullName.TrimEnd(DirectorySeparator) + DirectorySeparator;
+    private static string ToObjectName(string fullName) => fullName.TrimStart(DirectorySeparator);
+    private static string ToFullName(string objectName) => DirectorySeparator + objectName.TrimEnd(DirectorySeparator);
+    private static string ToDirectoryObjectName(string directoryFullName)
+    {
+        var objectName = ToObjectName(directoryFullName);
+
+        return objectName.Length == 0
+            ? objectName
+            : objectName + DirectorySeparator;
+    }
     private async Task<StorageClient> PrepareClientAsync()
     {
         if (_storageClient != null)
@@ -266,7 +283,7 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     {
         private GoogleObject Metadata { get; } = metadata ?? throw new ArgumentNullException(nameof(metadata));
 
-        public string FullName { get; } = metadata.Name;
+        public string FullName { get; } = ToFullName(metadata.Name);
         public bool Exists => true;
         public bool? IsDirectory => false;
         public DateTime? CreationTime => Metadata.TimeCreatedDateTimeOffset?.LocalDateTime;
@@ -309,9 +326,9 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
         public DirectoryInfo(GoogleObject metadata)
         {
             Metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
-            FullName = metadata.Name.TrimEnd(DirectorySeparator);
+            FullName = ToFullName(metadata.Name);
         }
-        public DirectoryInfo(string fullName) => FullName = fullName.TrimEnd(DirectorySeparator);
+        public DirectoryInfo(string fullName) => FullName = fullName;
     }
 }
 
