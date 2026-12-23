@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Google.Cloud.Storage.V1;
 using Xunit;
 
 namespace TagBites.IO.Google.Tests;
@@ -31,7 +32,7 @@ public class GoogleFileSystemTests
     [Fact]
     public void Create_NullCredential_Throws()
     {
-        var exception = Assert.Throws<ArgumentNullException>(() => GoogleFileSystem.Create("my-bucket", null!));
+        var exception = Assert.Throws<ArgumentNullException>(() => GoogleFileSystem.Create("my-bucket", (string)null!));
 
         Assert.Equal("jsonCredential", exception.ParamName);
     }
@@ -56,6 +57,26 @@ public class GoogleFileSystemTests
     public void Create_CredentialWithoutRequiredFields_Throws()
     {
         Assert.Throws<InvalidOperationException>(() => GoogleFileSystem.Create("my-bucket", "{}"));
+    }
+
+    [Fact]
+    public void Create_Client_NameIsBucketName()
+    {
+        using var client = StorageClient.CreateUnauthenticated();
+
+        var fileSystem = GoogleFileSystem.Create("my-bucket", client);
+
+        Assert.Equal("google", fileSystem.Kind);
+        Assert.Equal("my-bucket", fileSystem.Name);
+    }
+
+    [Fact]
+    public void Create_NullClientOrBucketName_Throws()
+    {
+        using var client = StorageClient.CreateUnauthenticated();
+
+        Assert.Equal("client", Assert.Throws<ArgumentNullException>(() => GoogleFileSystem.Create("my-bucket", (StorageClient)null!)).ParamName);
+        Assert.Equal("bucketName", Assert.Throws<ArgumentNullException>(() => GoogleFileSystem.Create(null!, client)).ParamName);
     }
 
     private static string CreateServiceAccountJson()

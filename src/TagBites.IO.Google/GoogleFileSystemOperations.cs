@@ -7,15 +7,15 @@ using GoogleObject = Google.Apis.Storage.v1.Data.Object;
 
 namespace TagBites.IO.Google;
 
-internal class GoogleFileSystemOperations(GoogleCredential credential, string bucketName) : IFileSystemAsyncWriteOperations, IFileSystemFeatureSupport, IDisposable
+internal class GoogleFileSystemOperations : IFileSystemAsyncWriteOperations, IFileSystemFeatureSupport, IDisposable
 {
     private const string ContentType = "application/x-directory";
     private const char DirectorySeparator = '/';
     private const string DirectorySeparatorString = "/";
     private const string EmptySegment = DirectorySeparatorString + DirectorySeparatorString;
 
-    private readonly string _bucketName = bucketName ?? throw new ArgumentNullException(nameof(bucketName));
-    private readonly GoogleCredential _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+    private readonly string _bucketName;
+    private readonly GoogleCredential? _credential;
     private readonly SemaphoreSlim _clientLock = new(1, 1);
 
     private StorageClient? _storageClient;
@@ -24,6 +24,17 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
     public string Name => _bucketName;
 
     FileSystemOperationsFeatures IFileSystemFeatureSupport.Features => FileSystemOperationsFeatures.ConcurrentWriteOperations | FileSystemOperationsFeatures.HierarchicalDirectories | FileSystemOperationsFeatures.RootedPaths;
+
+    public GoogleFileSystemOperations(GoogleCredential credential, string bucketName)
+    {
+        _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+        _bucketName = bucketName ?? throw new ArgumentNullException(nameof(bucketName));
+    }
+    public GoogleFileSystemOperations(StorageClient client, string bucketName)
+    {
+        _storageClient = client ?? throw new ArgumentNullException(nameof(client));
+        _bucketName = bucketName ?? throw new ArgumentNullException(nameof(bucketName));
+    }
 
 
     public async Task<IFileSystemStructureLinkInfo?> GetLinkInfoAsync(string fullName)
@@ -287,7 +298,9 @@ internal class GoogleFileSystemOperations(GoogleCredential credential, string bu
 
     public void Dispose()
     {
-        _storageClient?.Dispose();
+        if (_credential != null)
+            _storageClient?.Dispose();
+
         _clientLock.Dispose();
     }
 

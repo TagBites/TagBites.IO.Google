@@ -1,8 +1,6 @@
 using System.Net;
-using System.Reflection;
 using Google;
 using Google.Api.Gax;
-using Google.Apis.Auth.OAuth2;
 using Google.Apis.Download;
 using Google.Apis.Storage.v1.Data;
 using Google.Apis.Upload;
@@ -17,14 +15,16 @@ public class GoogleFileSystemOperationsTests
     private readonly FakeStorageClient _storage = new();
     private readonly FileSystem _fileSystem;
 
-    public GoogleFileSystemOperationsTests()
+    public GoogleFileSystemOperationsTests() => _fileSystem = GoogleFileSystem.Create("documents", _storage);
+
+
+    [Fact]
+    public void Dispose_SuppliedClient_IsNotDisposed()
     {
-        var operations = new GoogleFileSystemOperations(GoogleCredential.FromAccessToken("test-token"), "documents");
-        typeof(GoogleFileSystemOperations).GetField("_storageClient", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(operations, _storage);
+        new GoogleFileSystemOperations(_storage, "documents").Dispose();
 
-        _fileSystem = new FileSystem(operations);
+        Assert.False(_storage.IsDisposed);
     }
-
 
     [Fact]
     public void Exists_DirectoryNameWithDot_IsTrue()
@@ -294,6 +294,7 @@ public class GoogleFileSystemOperationsTests
         private readonly Dictionary<string, byte[]> _contents = [];
 
         public SortedDictionary<string, Object> Objects { get; } = new(StringComparer.Ordinal);
+        public bool IsDisposed { get; private set; }
 
         public void Add(params string[] names)
         {
@@ -303,6 +304,8 @@ public class GoogleFileSystemOperationsTests
                 Objects[name] = new Object { Name = name, ContentType = name.EndsWith(DirectorySeparator) ? "application/x-directory" : "text/plain", Size = 7 };
             }
         }
+
+        public override void Dispose() => IsDisposed = true;
 
         public override Task<Object> GetObjectAsync(string bucket, string objectName, GetObjectOptions? options = null, CancellationToken cancellationToken = default)
         {
